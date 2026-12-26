@@ -1,0 +1,2 @@
+[alias]
+vm-tests = "run --locked -p vm-tests --"

@@ -17,28 +17,52 @@
 
         let
           pkgs = nixpkgs.legacyPackages.${system};
+          rustPackage =
+            package: attrs:
+
+            pkgs.rustPlatform.buildRustPackage (
+              {
+                pname = package.name;
+                inherit (package) version;
+                src = lib.fileset.toSource {
+                  root = ./.;
+                  fileset = lib.fileset.unions [
+                    ./Cargo.toml
+                    ./Cargo.lock
+                    ./src
+                    ./vm-tests/Cargo.toml
+                    ./vm-tests/src
+                  ];
+                };
+                cargoLock.lockFile = ./Cargo.lock;
+                cargoBuildFlags = [
+                  "-p"
+                  package.name
+                ];
+                cargoTestFlags = [
+                  "-p"
+                  package.name
+                ];
+                meta = {
+                  inherit (package) description;
+                  mainProgram = package.name;
+                  platforms = lib.platforms.darwin;
+                };
+              }
+              // attrs
+            );
+
+          vm = import ./vm-tests {
+            inherit pkgs nixpkgs rustPackage;
+            cli = self.packages.${system}.default;
+          };
         in
         {
-          default = pkgs.rustPlatform.buildRustPackage {
-            pname = manifest.name;
-            inherit (manifest) version;
-            src = lib.fileset.toSource {
-              root = ./.;
-              fileset = lib.fileset.unions [
-                ./Cargo.toml
-                ./Cargo.lock
-                ./src
-              ];
-            };
-            cargoLock.lockFile = ./Cargo.lock;
+          default = rustPackage manifest {
             nativeBuildInputs = [ pkgs.pkg-config ];
             buildInputs = [ pkgs.sqlite ];
-            meta = {
-              inherit (manifest) description;
-              mainProgram = manifest.name;
-              platforms = lib.platforms.darwin;
-            };
           };
+          inherit (vm) vm-tests vm-test-env tcc-probe;
         }
       );
 

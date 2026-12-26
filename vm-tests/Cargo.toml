@@ -1,0 +1,12 @@
+[package]
+name = "vm-tests"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Test tccctl in a disposable macOS VM"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+ctrlc = { version = "3", features = ["termination"] }
+tempfile = "3"
