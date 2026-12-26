@@ -18,17 +18,24 @@ let
   # The guest has no Nix store. Keep the CLI's SQLite dependency static.
   guestCli = cli.overrideAttrs { dontCargoUseSystemLibs = true; };
   probe = pkgs.callPackage ./probe { };
-  environment = pkgs.runCommand "tccctl-vm-test-env" { } ''
+  guest = pkgs.runCommand "tccctl-vm-guest" { } ''
     mkdir "$out"
-    ln -s ${lib.getExe tart} "$out/tart"
     echo ${lib.escapeShellArg image} > "$out/image"
     tar -cf "$out/guest.tar" -C ${guestCli}/bin tccctl -C ${probe} TCCProbe.app
   '';
+  # sandbox-jail resolves Tart on PATH. Both entry points use this launcher.
+  environment = pkgs.writeShellScriptBin "vm-test-env" ''
+    export PATH=${lib.makeBinPath [ tart ]}:"$PATH"
+    export TART_NO_AUTO_PRUNE=1
+    export TCCCTL_VM_ENV=${guest}
+    exec "$@"
+  '';
+  runner = rustPackage (builtins.fromTOML (builtins.readFile ./Cargo.toml)).package { };
 in
 {
   tcc-probe = probe;
   vm-test-env = environment;
-  vm-tests = rustPackage (builtins.fromTOML (builtins.readFile ./Cargo.toml)).package {
-    env.TCCCTL_VM_ENV = environment;
-  };
+  vm-tests = pkgs.writeShellScriptBin "vm-tests" ''
+    exec ${lib.getExe environment} ${lib.getExe runner} "$@"
+  '';
 }

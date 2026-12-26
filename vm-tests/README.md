@@ -11,7 +11,15 @@ With Cargo on your path, `cargo vm-tests` and `cargo run -p vm-tests` run
 the same suite. Both use Nix to build the guest tools and provide Tart.
 
 The default suite tests camera, microphone, and accessibility in one VM.
-To run a single test, use `cargo vm-tests --filter accessibility`, for example.
+[`sandbox-jail`](https://docs.rs/sandbox-jail/0.4.0/sandbox_jail/vm/struct.Vm.html)
+boots a fresh headless Tart clone and waits for the Guest Agent. The runner
+then checks for GUI login. If interrupted during startup, the runner waits
+for `sandbox-jail` to return before handling the interruption. On exit,
+`sandbox-jail` attempts to stop and delete the clone, even on failure.
+It does not report cleanup errors. Check `tart list` if a clone is left behind.
+
+Tart uses its default audio, clipboard, and USB settings. The runner shares
+no host directories and streams the guest tools over standard input.
 
 The first run downloads about 27 GB. Allow room for a 50 GB virtual disk
 plus changes made in the clone. Tart caches the base locally. The flake
@@ -29,14 +37,10 @@ and allows the Tart package under its own license for these tests.
 
 ```sh
 cargo vm-tests --filter camera
-cargo vm-tests --filter microphone --keep
-cargo vm-tests --base my-local-vm --gui
+cargo vm-tests --base my-local-vm --filter microphone
 ```
 
 - `--filter` selects one of `camera`, `microphone`, or `accessibility`.
-- `--keep` retains the stopped clone for inspection. The runner prints its
-  name at startup. Otherwise the clone is deleted even if a test fails.
-- `--gui` shows the VM window. The default is headless.
 - `--base` selects a local Tart VM or OCI image. Use a clean, stopped macOS
   image with automatic GUI login and the Tart Guest Agent running as the
   logged-in user. Testing accessibility requires noninteractive sudo in the

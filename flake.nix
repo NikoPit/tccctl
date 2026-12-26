@@ -32,6 +32,7 @@
                     ./src
                     ./vm-tests/Cargo.toml
                     ./vm-tests/src
+                    ./vm-tests/tests
                   ];
                 };
                 cargoLock.lockFile = ./Cargo.lock;
