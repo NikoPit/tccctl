@@ -1,4 +1,4 @@
-//! Resolve app bundles without launching them.
+//! Resolve app bundles and verify their signing requirements without launching them.
 
 use std::path::{Path, PathBuf};
 
@@ -7,8 +7,32 @@ use objc2::rc::autoreleasepool;
 use objc2_app_kit::NSWorkspace;
 use objc2_foundation::{NSBundle, NSString, NSURL};
 
+use crate::csreq;
+
+/// Require all matching copies to agree when no explicit path is given.
+pub fn requirement(app: &str, path: Option<&Path>) -> Result<Vec<u8>> {
+    let paths = resolve(app, path)?;
+    unique_requirement(app, paths.iter().map(|path| csreq::for_app(path)))
+}
+
+fn unique_requirement(
+    app: &str,
+    mut requirements: impl Iterator<Item = Result<Vec<u8>>>,
+) -> Result<Vec<u8>> {
+    let first = requirements
+        .next()
+        .with_context(|| format!("no installed app found for {app}"))??;
+    for other in requirements {
+        ensure!(
+            other? == first,
+            "installed copies of {app} have different signing requirements"
+        );
+    }
+    Ok(first)
+}
+
 /// Return only the specified bundle, or all installed copies with this identifier.
-pub fn resolve(app: &str, path: Option<&Path>) -> Result<Vec<PathBuf>> {
+fn resolve(app: &str, path: Option<&Path>) -> Result<Vec<PathBuf>> {
     ensure!(
         objc2::available!(macos = 12.0),
         "app lookup requires macOS 12 or newer"
@@ -63,6 +87,24 @@ fn verify_identifier(url: &NSURL, identifier: &NSString) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lookup_requires_a_consistent_signing_identity() {
+        let app = "org.example.App";
+        assert!(unique_requirement(app, std::iter::empty()).is_err());
+        assert_eq!(
+            unique_requirement(app, [Ok(vec![1]), Ok(vec![1])].into_iter()).unwrap(),
+            vec![1]
+        );
+        assert!(unique_requirement(app, [Ok(vec![1]), Ok(vec![2])].into_iter()).is_err());
+        assert!(
+            unique_requirement(
+                app,
+                [Ok(vec![1]), Err(anyhow::anyhow!("invalid signature"))].into_iter()
+            )
+            .is_err()
+        );
+    }
 
     fn assert_path_error(path: &Path, expected: &str) {
         let error = resolve("org.example.App", Some(path)).unwrap_err();

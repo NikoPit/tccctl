@@ -3,11 +3,11 @@ use std::{
     path::PathBuf,
 };
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
 
 use crate::{
-    app, csreq,
+    app,
     database::{self, Change},
     service::{self, Scope},
 };
@@ -50,30 +50,6 @@ struct SignedTarget {
     app_path: Option<PathBuf>,
 }
 
-impl SignedTarget {
-    fn requirement(&self) -> Result<Vec<u8>> {
-        let app = &self.target.app;
-        let paths = app::resolve(app, self.app_path.as_deref())?;
-        unique_requirement(app, paths.iter().map(|path| csreq::for_app(path)))
-    }
-}
-
-fn unique_requirement(
-    app: &str,
-    mut requirements: impl Iterator<Item = Result<Vec<u8>>>,
-) -> Result<Vec<u8>> {
-    let first = requirements
-        .next()
-        .with_context(|| format!("no installed app found for {app}"))??;
-    for other in requirements {
-        ensure!(
-            other? == first,
-            "installed copies of {app} have different signing requirements"
-        );
-    }
-    Ok(first)
-}
-
 #[derive(Args)]
 struct Target {
     /// Supported permission name or full kTCCService identifier (see tccctl --help).
@@ -100,8 +76,14 @@ fn bundle_id(value: &str) -> Result<String, String> {
 impl Cli {
     pub fn run(self) -> Result<()> {
         let (target, change) = match &self.command {
-            Command::Allow(signed) => (&signed.target, Change::Allow(signed.requirement()?)),
-            Command::Deny(signed) => (&signed.target, Change::Deny(signed.requirement()?)),
+            Command::Allow(SignedTarget { target, app_path }) => (
+                target,
+                Change::Allow(app::requirement(&target.app, app_path.as_deref())?),
+            ),
+            Command::Deny(SignedTarget { target, app_path }) => (
+                target,
+                Change::Deny(app::requirement(&target.app, app_path.as_deref())?),
+            ),
             Command::Reset(target) => (target, Change::Reset),
             Command::List { app, user, system } => {
                 let scopes: &[Scope] = if *user {
@@ -166,24 +148,6 @@ fn list(scopes: &[Scope], app: Option<&str>) -> Result<()> {
 mod tests {
     use super::*;
     use clap::CommandFactory;
-
-    #[test]
-    fn lookup_requires_a_consistent_signing_identity() {
-        let app = "org.example.App";
-        assert!(unique_requirement(app, std::iter::empty()).is_err());
-        assert_eq!(
-            unique_requirement(app, [Ok(vec![1]), Ok(vec![1])].into_iter()).unwrap(),
-            vec![1]
-        );
-        assert!(unique_requirement(app, [Ok(vec![1]), Ok(vec![2])].into_iter()).is_err());
-        assert!(
-            unique_requirement(
-                app,
-                [Ok(vec![1]), Err(anyhow::anyhow!("invalid signature"))].into_iter()
-            )
-            .is_err()
-        );
-    }
 
     #[test]
     fn command_layout_is_valid() {
