@@ -10,13 +10,27 @@ A command-line tool to grant, deny, and reset macOS TCC permissions for individu
 ## Usage
 
 ```text
-tccctl allow <PERM> <APP> [--dry-run]
-tccctl deny  <PERM> <APP> [--dry-run]
+tccctl allow <PERM> <APP> [--app-path <PATH>] [--dry-run]
+tccctl deny  <PERM> <APP> [--app-path <PATH>] [--dry-run]
 ```
 
 Grant or deny one [permission](#permission-names) for an installed app.
 Use the app's bundle ID for `APP`, such as `com.apple.TextEdit`. Both commands
 require macOS 12 or later and verify the app's signature before writing.
+
+By default, both commands look up installed copies through Launch Services
+and require them to have the same signing requirement. Use `--app-path` to
+verify only the specified `.app` bundle, for example when a Nix store app
+is not yet indexed or installed copies have different signatures.
+Here, `$out` is the Nix store output path.
+
+```sh
+tccctl allow camera org.example.App --app-path "$out/Applications/Example.app" --dry-run
+```
+
+The bundle's `CFBundleIdentifier` must match `APP` and its signature must
+be valid. If verification fails, the command stops without looking up other
+copies. The saved decision still uses the bundle ID and signing requirement.
 
 Add `--dry-run` to preview a change without opening the database. For example,
 `tccctl allow camera com.apple.TextEdit --dry-run` shows where the camera

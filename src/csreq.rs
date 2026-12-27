@@ -1,6 +1,9 @@
 //! Read and verify an app's code signing requirement for the TCC `csreq` column.
 
-use std::ptr::{self, NonNull};
+use std::{
+    path::Path,
+    ptr::{self, NonNull},
+};
 
 use anyhow::{Context, Result, bail, ensure};
 use objc2::rc::autoreleasepool;
@@ -11,15 +14,19 @@ use objc2_security::{
     SecCSFlags, SecCode, SecCopyErrorMessageString, SecStaticCode, errSecSuccess,
 };
 
-/// Resolve the installed app without launching it. Never choose between
-/// different signing identities based on Launch Services' preference order.
-pub fn for_app(app: &str) -> Result<Vec<u8>> {
+/// Verify the specified bundle or resolve installed copies without launching them.
+/// Reject conflicting signing identities regardless of Launch Services' ordering.
+pub fn for_app(app: &str, path: Option<&Path>) -> Result<Vec<u8>> {
     ensure!(
         objc2::available!(macos = 12.0),
         "app lookup requires macOS 12 or newer"
     );
     autoreleasepool(|_| {
         let identifier = NSString::from_str(app);
+        if let Some(path) = path {
+            return for_app_path(path, &identifier)
+                .with_context(|| format!("cannot verify {app} at {}", path.display()));
+        }
         let urls =
             NSWorkspace::sharedWorkspace().URLsForApplicationsWithBundleIdentifier(&identifier);
         let requirements = urls.iter().map(|url| {
@@ -27,6 +34,19 @@ pub fn for_app(app: &str) -> Result<Vec<u8>> {
         });
         unique(app, requirements)
     })
+}
+
+fn for_app_path(path: &Path, identifier: &NSString) -> Result<Vec<u8>> {
+    let metadata = path.metadata().context("cannot access the app bundle")?;
+    ensure!(
+        metadata.is_dir()
+            && path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("app")),
+        "expected a .app bundle directory"
+    );
+    let url = NSURL::from_directory_path(path).context("invalid app bundle path")?;
+    read(&url, identifier)
 }
 
 fn unique(app: &str, mut requirements: impl Iterator<Item = Result<Vec<u8>>>) -> Result<Vec<u8>> {
@@ -44,11 +64,18 @@ fn unique(app: &str, mut requirements: impl Iterator<Item = Result<Vec<u8>>>) ->
 
 fn read(url: &NSURL, identifier: &NSString) -> Result<Vec<u8>> {
     let bundle = NSBundle::bundleWithURL(url).context("cannot read the app bundle")?;
+    let actual = bundle
+        .bundleIdentifier()
+        .context("cannot read CFBundleIdentifier from the app bundle")?;
     ensure!(
-        bundle.bundleIdentifier().as_deref() == Some(identifier),
-        "bundle identifier does not match"
+        &*actual == identifier,
+        "bundle identifier does not match (found {actual})"
     );
 
+    signing_requirement(url).context("cannot verify the app's code signature")
+}
+
+fn signing_requirement(url: &NSURL) -> Result<Vec<u8>> {
     let flags = SecCSFlags::DefaultFlags;
     let mut code = ptr::null();
     let mut requirement = ptr::null_mut();
@@ -114,6 +141,50 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    fn assert_path_error(path: &Path, expected: &str) {
+        let error = for_app("org.example.App", Some(path)).unwrap_err();
+        let message = format!("{error:#}");
+        assert!(message.contains(&path.display().to_string()), "{message}");
+        assert!(message.contains(expected), "{message}");
+    }
+
+    #[test]
+    fn rejects_missing_paths_and_non_bundles() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Missing.app");
+        assert_path_error(&path, "cannot access the app bundle");
+        std::fs::write(&path, "").unwrap();
+        assert_path_error(&path, "expected a .app bundle directory");
+        assert_path_error(dir.path(), "expected a .app bundle directory");
+        let empty = dir.path().join("Empty.app");
+        std::fs::create_dir(&empty).unwrap();
+        assert_path_error(&empty, "cannot read");
+    }
+
+    #[test]
+    fn checks_bundle_id_before_verifying_the_signature() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Unsigned App.app");
+        let contents = path.join("Contents");
+        let executable = contents.join("MacOS/Example");
+        std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
+        std::fs::write(
+            contents.join("Info.plist"),
+            r#"<?xml version="1.0"?>
+            <plist version="1.0"><dict>
+                <key>CFBundleIdentifier</key><string>org.example.App</string>
+                <key>CFBundleExecutable</key><string>Example</string>
+                <key>CFBundlePackageType</key><string>APPL</string>
+            </dict></plist>"#,
+        )
+        .unwrap();
+        std::fs::write(executable, "#!/bin/sh\nexit 0\n").unwrap();
+
+        let error = for_app("org.example.Other", Some(&path)).unwrap_err();
+        assert!(format!("{error:#}").contains("bundle identifier does not match"));
+        assert_path_error(&path, "cannot verify the app's code signature");
     }
 
     #[test]

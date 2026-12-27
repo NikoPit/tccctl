@@ -1,4 +1,7 @@
-use std::io::{self, Write};
+use std::{
+    io::{self, Write},
+    path::PathBuf,
+};
 
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
@@ -19,9 +22,9 @@ pub struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Record an allow decision using the installed app's signature.
-    Allow(Target),
+    Allow(SignedTarget),
     /// Record a deny decision using the installed app's signature.
-    Deny(Target),
+    Deny(SignedTarget),
     /// Remove a decision so the app can ask again.
     Reset(Target),
     /// Show stored bundle-ID decisions from both databases by default.
@@ -36,6 +39,21 @@ enum Command {
         #[arg(long)]
         system: bool,
     },
+}
+
+#[derive(Args)]
+struct SignedTarget {
+    #[command(flatten)]
+    target: Target,
+    /// Verify this .app bundle instead of looking it up via Launch Services.
+    #[arg(long, value_name = "PATH")]
+    app_path: Option<PathBuf>,
+}
+
+impl SignedTarget {
+    fn requirement(&self) -> Result<Vec<u8>> {
+        csreq::for_app(&self.target.app, self.app_path.as_deref())
+    }
 }
 
 #[derive(Args)]
@@ -64,8 +82,8 @@ fn bundle_id(value: &str) -> Result<String, String> {
 impl Cli {
     pub fn run(self) -> Result<()> {
         let (target, change) = match &self.command {
-            Command::Allow(target) => (target, Change::Allow(csreq::for_app(&target.app)?)),
-            Command::Deny(target) => (target, Change::Deny(csreq::for_app(&target.app)?)),
+            Command::Allow(signed) => (&signed.target, Change::Allow(signed.requirement()?)),
+            Command::Deny(signed) => (&signed.target, Change::Deny(signed.requirement()?)),
             Command::Reset(target) => (target, Change::Reset),
             Command::List { app, user, system } => {
                 let scopes: &[Scope] = if *user {
@@ -142,6 +160,57 @@ mod tests {
             let args = ["tccctl", command, "camera", "org.example.App"];
             assert!(Cli::try_parse_from(args).is_ok());
             assert!(Cli::try_parse_from(args.into_iter().chain(["anchor apple"])).is_err());
+        }
+    }
+
+    #[test]
+    fn app_path_is_optional_for_allow_and_deny() {
+        let path = "/nix/store/example/My App.app";
+        for command in ["allow", "deny"] {
+            let args = ["tccctl", command, "camera", "org.example.App"];
+            for expected in [None, Some(path)] {
+                let extra = expected.into_iter().flat_map(|p| ["--app-path", p]);
+                let cli = Cli::try_parse_from(args.into_iter().chain(extra)).unwrap();
+                let (Command::Allow(signed) | Command::Deny(signed)) = cli.command else {
+                    panic!("expected a signed target");
+                };
+                assert_eq!(signed.app_path, expected.map(PathBuf::from));
+            }
+            assert!(Cli::try_parse_from(args.into_iter().chain(["--app-path"])).is_err());
+        }
+    }
+
+    #[test]
+    fn dry_run_verifies_the_requested_path_without_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("Missing.app");
+        for command in ["allow", "deny"] {
+            let cli = Cli::try_parse_from([
+                "tccctl",
+                command,
+                "camera",
+                "com.apple.TextEdit",
+                "--dry-run",
+                "--app-path",
+                missing.to_str().unwrap(),
+            ])
+            .unwrap();
+            let error = cli.run().unwrap_err();
+            assert!(error.to_string().contains(&missing.display().to_string()));
+        }
+    }
+
+    #[test]
+    fn reset_and_list_reject_app_path() {
+        for args in [vec!["tccctl", "reset", "camera"], vec!["tccctl", "list"]] {
+            assert!(
+                Cli::try_parse_from(args.into_iter().chain([
+                    "org.example.App",
+                    "--app-path",
+                    "App.app"
+                ]))
+                .is_err()
+            );
         }
     }
 
