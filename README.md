@@ -10,16 +10,22 @@ A command-line tool to grant, deny, and reset macOS TCC permissions for individu
 ## Usage
 
 ```text
-tccctl allow <PERM> <BUNDLE_ID | APP_PATH> [--dry-run]
-tccctl deny  <PERM> <BUNDLE_ID | APP_PATH> [--dry-run]
+tccctl allow <PERM> <BUNDLE_ID | APP_PATH> [--csreq HEX] [--dry-run]
+tccctl deny  <PERM> <BUNDLE_ID | APP_PATH> [--csreq HEX] [--dry-run]
 ```
 
 Grant or deny one [permission](#permission-names) for an installed app.
 The target can be a bundle ID such as `com.apple.TextEdit` or a path to an
 `.app` bundle such as `/System/Applications/TextEdit.app`. Path targets are
 resolved to the bundle ID stored in TCC. Use `./App.app` to disambiguate a bare
-relative path from a bundle ID. Both commands require macOS 12 or later and
-verify the app's signature before writing.
+relative path from a bundle ID. Without `--csreq`, both commands require macOS
+12 or later and verify the app's signature before writing.
+
+Pass `--csreq <HEX>` to skip app lookup and signature verification and write a
+serialized code signing requirement directly. The target must then be a bundle
+ID. The hex bytes are stored in the `csreq` column verbatim, without
+validation, so copy them from a trusted source such as an existing decision:
+`sqlite3 TCC.db "SELECT hex(csreq) FROM access WHERE client = 'org.example.App'"`.
 
 Add `--dry-run` to preview a change without opening the database. For example,
 `tccctl allow camera com.apple.TextEdit --dry-run` shows where the camera
