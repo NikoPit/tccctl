@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
 
 use crate::{
-    app::{App, bundle_id},
+    app::{App, BundleId},
     database::{self, Change},
     service::{self, Scope},
 };
@@ -19,22 +19,15 @@ pub struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Record an allow decision using the installed app's signature.
-    Allow(SignedTarget),
+    Allow(Target<App>),
     /// Record a deny decision using the installed app's signature.
-    Deny(SignedTarget),
+    Deny(Target<App>),
     /// Remove a decision so the app can ask again.
-    Reset {
-        #[command(flatten)]
-        options: Options,
-        /// App bundle identifier, e.g. org.example.App.
-        #[arg(value_parser = bundle_id)]
-        app: String,
-    },
+    Reset(Target<BundleId>),
     /// Show stored bundle-ID decisions from both databases by default.
     List {
         /// Filter by exact bundle identifier.
-        #[arg(value_parser = bundle_id)]
-        app: Option<String>,
+        app: Option<BundleId>,
         /// Read only the current user's database.
         #[arg(long, conflicts_with = "system")]
         user: bool,
@@ -45,19 +38,12 @@ enum Command {
 }
 
 #[derive(Args)]
-struct SignedTarget {
-    #[command(flatten)]
-    options: Options,
-    /// Bundle ID or .app path (use ./Example.app for a local bundle).
-    #[arg(value_name = "BUNDLE_ID|APP_PATH")]
-    app: App,
-}
-
-#[derive(Args)]
-struct Options {
+struct Target<T: std::str::FromStr<Err = String> + Clone + Send + Sync + 'static> {
     /// Supported permission name or full kTCCService identifier (see tccctl --help).
     #[arg(value_parser = service::resolve)]
     perm: (&'static str, Scope),
+    /// Bundle ID, or a .app path for allow and deny (e.g. ./Example.app).
+    app: T,
     /// Validate arguments and print the plan without opening a database.
     #[arg(long)]
     dry_run: bool,
@@ -65,16 +51,16 @@ struct Options {
 
 impl Cli {
     pub fn run(self) -> Result<()> {
-        let (options, app, change) = match self.command {
+        let ((service, scope), BundleId(app), dry_run, change) = match self.command {
             Command::Allow(target) => {
                 let (id, requirement) = target.app.verify()?;
-                (target.options, id, Change::Allow(requirement))
+                (target.perm, id, target.dry_run, Change::Allow(requirement))
             }
             Command::Deny(target) => {
                 let (id, requirement) = target.app.verify()?;
-                (target.options, id, Change::Deny(requirement))
+                (target.perm, id, target.dry_run, Change::Deny(requirement))
             }
-            Command::Reset { options, app } => (options, app, Change::Reset),
+            Command::Reset(target) => (target.perm, target.app, target.dry_run, Change::Reset),
             Command::List { app, user, system } => {
                 let scopes: &[Scope] = if user {
                     &[Scope::User]
@@ -83,18 +69,17 @@ impl Cli {
                 } else {
                     &[Scope::User, Scope::System]
                 };
-                return list(scopes, app.as_deref());
+                return list(scopes, app.as_ref().map(|BundleId(id)| id.as_str()));
             }
         };
 
-        let (service, scope) = options.perm;
         let path = scope.path()?;
         let action = match change {
             Change::Allow(_) => "allow",
             Change::Deny(_) => "deny",
             Change::Reset => "reset",
         };
-        if options.dry_run {
+        if dry_run {
             println!(
                 "Dry run: {action} {service} {app} ({scope}, {})",
                 path.display()
@@ -163,11 +148,11 @@ mod tests {
             ] {
                 let cli = Cli::try_parse_from(["tccctl", command, "camera", value]).unwrap();
                 let (Command::Allow(target) | Command::Deny(target)) = cli.command else {
-                    panic!("expected a signed target");
+                    panic!("expected allow or deny");
                 };
                 match value {
                     "com.example.app" | "Example.app" => {
-                        assert!(matches!(target.app, App::BundleId(id) if id == value))
+                        assert!(matches!(target.app, App::BundleId(BundleId(id)) if id == value))
                     }
                     _ => assert!(
                         matches!(target.app, App::Path(path) if path == std::path::Path::new(value))

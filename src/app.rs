@@ -11,7 +11,7 @@ use crate::csreq;
 
 #[derive(Clone, Debug)]
 pub enum App {
-    BundleId(String),
+    BundleId(BundleId),
     Path(PathBuf),
 }
 
@@ -22,24 +22,31 @@ impl std::str::FromStr for App {
         if value.contains('/') {
             Ok(Self::Path(value.into()))
         } else {
-            bundle_id(value).map(Self::BundleId)
+            value.parse().map(Self::BundleId)
         }
     }
 }
 
-pub fn bundle_id(value: &str) -> Result<String, String> {
-    if value.split('.').all(|part| {
-        !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-    }) {
-        Ok(value.to_owned())
-    } else {
-        Err("expected a bundle identifier such as org.example.App".into())
+#[derive(Clone, Debug)]
+pub struct BundleId(pub String);
+
+impl std::str::FromStr for BundleId {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        if value.split('.').all(|part| {
+            !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        }) {
+            Ok(Self(value.to_owned()))
+        } else {
+            Err("expected a bundle identifier such as org.example.App".into())
+        }
     }
 }
 
 impl App {
     /// Return the bundle ID and verified signing requirement for the TCC record.
-    pub fn verify(self) -> Result<(String, Vec<u8>)> {
+    pub fn verify(self) -> Result<(BundleId, Vec<u8>)> {
         ensure!(
             objc2::available!(macos = 12.0),
             "app lookup requires macOS 12 or newer"
@@ -51,9 +58,9 @@ impl App {
                 Ok((id, csreq::for_app(&path)?))
             }
             Self::BundleId(id) => {
-                let paths = installed_paths(&id)?;
+                let paths = installed_paths(&id.0)?;
                 let requirement =
-                    unique_requirement(&id, paths.iter().map(|path| csreq::for_app(path)))?;
+                    unique_requirement(&id.0, paths.iter().map(|path| csreq::for_app(path)))?;
                 Ok((id, requirement))
             }
         }
@@ -85,7 +92,11 @@ fn installed_paths(app: &str) -> Result<Vec<PathBuf>> {
             .map(|url| {
                 let actual = read_identifier(&url)
                     .with_context(|| format!("cannot verify {app} at {url:?}"))?;
-                ensure!(actual == app, "expected {app} at {url:?}, found {actual}");
+                ensure!(
+                    actual.0 == app,
+                    "expected {app} at {url:?}, found {}",
+                    actual.0
+                );
                 url.to_file_path()
                     .with_context(|| format!("invalid app bundle URL: {url:?}"))
             })
@@ -93,7 +104,7 @@ fn installed_paths(app: &str) -> Result<Vec<PathBuf>> {
     })
 }
 
-fn identifier_at(path: &Path) -> Result<String> {
+fn identifier_at(path: &Path) -> Result<BundleId> {
     let metadata = path.metadata().context("cannot access the app bundle")?;
     ensure!(
         metadata.is_dir()
@@ -106,12 +117,12 @@ fn identifier_at(path: &Path) -> Result<String> {
     read_identifier(&url)
 }
 
-fn read_identifier(url: &NSURL) -> Result<String> {
+fn read_identifier(url: &NSURL) -> Result<BundleId> {
     let bundle = NSBundle::bundleWithURL(url).context("cannot read the app bundle")?;
     let actual = bundle
         .bundleIdentifier()
         .context("cannot read CFBundleIdentifier from the app bundle")?;
-    bundle_id(&actual.to_string()).map_err(anyhow::Error::msg)
+    actual.to_string().parse().map_err(anyhow::Error::msg)
 }
 
 #[cfg(test)]
@@ -186,7 +197,7 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(identifier_at(&path).unwrap(), "org.example.App");
+        assert_eq!(identifier_at(&path).unwrap().0, "org.example.App");
         assert_path_error(&path, "cannot verify code signature");
     }
 }
