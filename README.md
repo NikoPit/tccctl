@@ -10,33 +10,37 @@ A command-line tool to grant, deny, and reset macOS TCC permissions for individu
 ## Usage
 
 ```text
-tccctl allow <PERM> <APP> [--dry-run]
-tccctl deny  <PERM> <APP> [--dry-run]
+tccctl allow <PERM> <BUNDLE_ID | APP_PATH> [--dry-run]
+tccctl deny  <PERM> <BUNDLE_ID | APP_PATH> [--dry-run]
 ```
 
 Grant or deny one [permission](#permission-names) for an installed app.
-Use the app's bundle ID for `APP`, such as `com.apple.TextEdit`. Both commands
-require macOS 12 or later and verify the app's signature before writing.
+The target can be a bundle ID such as `com.apple.TextEdit` or a path to an
+`.app` bundle such as `/System/Applications/TextEdit.app`. Path targets are
+resolved to the bundle ID stored in TCC. Use `./App.app` to disambiguate a bare
+relative path from a bundle ID. Both commands require macOS 12 or later and
+verify the app's signature before writing.
 
 Add `--dry-run` to preview a change without opening the database. For example,
 `tccctl allow camera com.apple.TextEdit --dry-run` shows where the camera
 decision would be saved.
 
 ```text
-tccctl reset <PERM> <APP> [--dry-run]
+tccctl reset <PERM> <BUNDLE_ID | APP_PATH> [--dry-run]
 ```
 
-Remove the saved decision so the app can ask again. This also works for
-uninstalled apps. If no decision exists, the command succeeds without changes.
+Remove the saved decision so the app can ask again. Bundle ID targets also
+work for uninstalled apps; path targets must be readable app bundles. If no
+decision exists, the command succeeds without changes.
 
 ```text
-tccctl list [APP] [--user | --system]
+tccctl list [BUNDLE_ID | APP_PATH] [--user | --system]
 ```
 
-List saved decisions for all apps, or pass a bundle ID to show only that app.
-By default, `list` reads both databases. Use `--user` or `--system` to limit
-the results to one. Each row shows the database, bundle ID, service, and
-decision, separated by tabs.
+List saved decisions for all apps, or pass a bundle ID or app path to show only
+that app. By default, `list` reads both databases. Use `--user` or `--system`
+to limit the results to one. Each row shows the database, bundle ID, service,
+and decision, separated by tabs.
 
 ## Permission names
 

@@ -26,9 +26,9 @@ enum Command {
     Reset(Target),
     /// Show stored bundle-ID decisions from both databases by default.
     List {
-        /// Filter by exact bundle identifier.
-        #[arg(value_parser = bundle_id)]
-        app: Option<String>,
+        /// Filter by exact bundle identifier or app path.
+        #[arg(value_name = "BUNDLE_ID | APP_PATH", value_parser = app)]
+        app: Option<csreq::App>,
         /// Read only the current user's database.
         #[arg(long, conflicts_with = "system")]
         user: bool,
@@ -43,12 +43,23 @@ struct Target {
     /// Supported permission name or full kTCCService identifier (see tccctl --help).
     #[arg(value_parser = service::resolve)]
     perm: (&'static str, Scope),
-    /// App bundle identifier, e.g. org.example.App.
-    #[arg(value_parser = bundle_id)]
-    app: String,
+    /// App bundle identifier or path to an .app bundle.
+    #[arg(value_name = "BUNDLE_ID | APP_PATH", value_parser = app)]
+    app: csreq::App,
     /// Validate arguments and print the plan without opening a database.
     #[arg(long)]
     dry_run: bool,
+}
+
+fn app(value: &str) -> Result<csreq::App, String> {
+    let path = std::path::PathBuf::from(value);
+    // A bare .app name can also be a valid bundle ID. Prefer an existing path,
+    // and use ./App.app to explicitly select a nonexistent relative path.
+    if value.contains('/') || (value.ends_with(".app") && path.exists()) {
+        Ok(csreq::App::Path(path))
+    } else {
+        bundle_id(value).map(csreq::App::BundleId)
+    }
 }
 
 fn bundle_id(value: &str) -> Result<String, String> {
@@ -57,16 +68,25 @@ fn bundle_id(value: &str) -> Result<String, String> {
     }) {
         Ok(value.to_owned())
     } else {
-        Err("expected a bundle identifier such as org.example.App".into())
+        Err("expected a bundle identifier such as org.example.App or an app path such as /Applications/App.app".into())
     }
 }
 
 impl Cli {
     pub fn run(self) -> Result<()> {
-        let (target, change) = match &self.command {
-            Command::Allow(target) => (target, Change::Allow(csreq::for_app(&target.app)?)),
-            Command::Deny(target) => (target, Change::Deny(csreq::for_app(&target.app)?)),
-            Command::Reset(target) => (target, Change::Reset),
+        let (target, app, change) = match &self.command {
+            Command::Allow(target) => {
+                let resolved = csreq::for_app(&target.app)?;
+                (target, resolved.bundle_id, Change::Allow(resolved.csreq))
+            }
+            Command::Deny(target) => {
+                let resolved = csreq::for_app(&target.app)?;
+                (target, resolved.bundle_id, Change::Deny(resolved.csreq))
+            }
+            Command::Reset(target) => {
+                let app = csreq::bundle_id(&target.app)?;
+                (target, app, Change::Reset)
+            }
             Command::List { app, user, system } => {
                 let scopes: &[Scope] = if *user {
                     &[Scope::User]
@@ -75,13 +95,13 @@ impl Cli {
                 } else {
                     &[Scope::User, Scope::System]
                 };
+                let app = app.as_ref().map(csreq::bundle_id).transpose()?;
                 return list(scopes, app.as_deref());
             }
         };
 
         let (service, scope) = target.perm;
         let path = scope.path()?;
-        let app = &target.app;
         let action = match change {
             Change::Allow(_) => "allow",
             Change::Deny(_) => "deny",
@@ -95,7 +115,7 @@ impl Cli {
             return Ok(());
         }
 
-        let changed = database::apply(&path, service, app, change).with_context(|| {
+        let changed = database::apply(&path, service, &app, change).with_context(|| {
             format!(
                 "could not {action} {service} for {app} in {}",
                 path.display()
@@ -137,18 +157,27 @@ mod tests {
     }
 
     #[test]
-    fn changes_take_only_a_permission_and_bundle_id() {
+    fn changes_take_a_permission_and_app_target() {
         for command in ["allow", "deny", "reset"] {
-            let args = ["tccctl", command, "camera", "org.example.App"];
-            assert!(Cli::try_parse_from(args).is_ok());
-            assert!(Cli::try_parse_from(args.into_iter().chain(["anchor apple"])).is_err());
+            for app in [
+                "org.example.App",
+                "/Applications/App.app",
+                "./App.app",
+                "App.app",
+            ] {
+                let args = ["tccctl", command, "camera", app];
+                assert!(Cli::try_parse_from(args).is_ok());
+                assert!(Cli::try_parse_from(args.into_iter().chain(["anchor apple"])).is_err());
+            }
         }
     }
 
     #[test]
     fn database_filters_are_exclusive_to_list() {
         for flag in ["--user", "--system"] {
-            assert!(Cli::try_parse_from(["tccctl", "list", flag, "org.example.App"]).is_ok());
+            for app in ["org.example.App", "/Applications/App.app"] {
+                assert!(Cli::try_parse_from(["tccctl", "list", flag, app]).is_ok());
+            }
             for command in ["allow", "deny", "reset"] {
                 let app = "org.example.App";
                 assert!(Cli::try_parse_from(["tccctl", flag, command, "camera", app]).is_err());
@@ -170,7 +199,7 @@ mod tests {
 
     #[test]
     fn reject_invalid_apps() {
-        for invalid in ["", "/Applications/App.app", "a..b", "some app", "*"] {
+        for invalid in ["", "a..b", "some app", "*"] {
             assert!(Cli::try_parse_from(["tccctl", "list", invalid]).is_err());
         }
     }
