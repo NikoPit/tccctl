@@ -10,38 +10,38 @@ A command-line tool to grant, deny, and reset macOS TCC permissions for individu
 ## Usage
 
 ```text
-tccctl allow <PERM> <APP> [--app-path <PATH>] [--dry-run]
-tccctl deny  <PERM> <APP> [--app-path <PATH>] [--dry-run]
+tccctl allow <PERM> <BUNDLE_ID|APP_PATH> [--dry-run]
+tccctl deny  <PERM> <BUNDLE_ID|APP_PATH> [--dry-run]
 ```
 
 Grant or deny one [permission](#permission-names) for an installed app.
-Use the app's bundle ID for `APP`, such as `com.apple.TextEdit`. Both commands
-require macOS 12 or later and verify the app's signature before writing.
+Both commands require macOS 12 or later and verify the app's signature.
 
-By default, both commands look up installed copies through Launch Services
-and require them to have the same signing requirement. Use `--app-path` to
-verify only the specified `.app` bundle, for example when a Nix store app
-is not yet indexed or installed copies have different signatures.
-Here, `$out` is the Nix store output path.
+- A bundle ID such as `com.apple.TextEdit` uses Launch Services. All installed
+  copies must have the same signing requirement.
+- A path containing `/` selects one `.app` bundle and skips Launch Services.
+  This works even if a Nix store app has not been indexed. Use `./Example.app`
+  for a local bundle. A bare `Example.app` is treated as a bundle ID.
+
+Path mode reads `CFBundleIdentifier` from the selected bundle. The decision
+uses that ID and the signing requirement, so it can also apply to other
+copies with the same identity. Use `--dry-run` to check the resolved ID
+and database location without opening the database. In the last example,
+`$out` is the Nix store output path.
 
 ```sh
-tccctl allow camera org.example.App --app-path "$out/Applications/Example.app" --dry-run
+tccctl allow camera com.apple.TextEdit --dry-run
+tccctl deny microphone ./Example.app --dry-run
+tccctl allow camera "$out/Applications/Example.app" --dry-run
 ```
-
-The bundle's `CFBundleIdentifier` must match `APP` and its signature must
-be valid. If verification fails, the command stops without looking up other
-copies. The saved decision still uses the bundle ID and signing requirement.
-
-Add `--dry-run` to preview a change without opening the database. For example,
-`tccctl allow camera com.apple.TextEdit --dry-run` shows where the camera
-decision would be saved.
 
 ```text
 tccctl reset <PERM> <APP> [--dry-run]
 ```
 
-Remove the saved decision so the app can ask again. This also works for
-uninstalled apps. If no decision exists, the command succeeds without changes.
+Pass a bundle ID to remove the saved decision so the app can ask again.
+This also works for uninstalled apps. If no decision exists, the command
+succeeds without changes.
 
 ```text
 tccctl list [APP] [--user | --system]

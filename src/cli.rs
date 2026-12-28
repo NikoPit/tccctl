@@ -1,13 +1,10 @@
-use std::{
-    io::{self, Write},
-    path::PathBuf,
-};
+use std::io::{self, Write};
 
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
 
 use crate::{
-    app,
+    app::{App, bundle_id},
     database::{self, Change},
     service::{self, Scope},
 };
@@ -26,7 +23,13 @@ enum Command {
     /// Record a deny decision using the installed app's signature.
     Deny(SignedTarget),
     /// Remove a decision so the app can ask again.
-    Reset(Target),
+    Reset {
+        #[command(flatten)]
+        options: Options,
+        /// App bundle identifier, e.g. org.example.App.
+        #[arg(value_parser = bundle_id)]
+        app: String,
+    },
     /// Show stored bundle-ID decisions from both databases by default.
     List {
         /// Filter by exact bundle identifier.
@@ -44,51 +47,38 @@ enum Command {
 #[derive(Args)]
 struct SignedTarget {
     #[command(flatten)]
-    target: Target,
-    /// Verify this .app bundle instead of looking it up via Launch Services.
-    #[arg(long, value_name = "PATH")]
-    app_path: Option<PathBuf>,
+    options: Options,
+    /// Bundle ID or .app path (use ./Example.app for a local bundle).
+    #[arg(value_name = "BUNDLE_ID|APP_PATH")]
+    app: App,
 }
 
 #[derive(Args)]
-struct Target {
+struct Options {
     /// Supported permission name or full kTCCService identifier (see tccctl --help).
     #[arg(value_parser = service::resolve)]
     perm: (&'static str, Scope),
-    /// App bundle identifier, e.g. org.example.App.
-    #[arg(value_parser = bundle_id)]
-    app: String,
     /// Validate arguments and print the plan without opening a database.
     #[arg(long)]
     dry_run: bool,
 }
 
-fn bundle_id(value: &str) -> Result<String, String> {
-    if value.split('.').all(|part| {
-        !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-    }) {
-        Ok(value.to_owned())
-    } else {
-        Err("expected a bundle identifier such as org.example.App".into())
-    }
-}
-
 impl Cli {
     pub fn run(self) -> Result<()> {
-        let (target, change) = match &self.command {
-            Command::Allow(SignedTarget { target, app_path }) => (
-                target,
-                Change::Allow(app::requirement(&target.app, app_path.as_deref())?),
-            ),
-            Command::Deny(SignedTarget { target, app_path }) => (
-                target,
-                Change::Deny(app::requirement(&target.app, app_path.as_deref())?),
-            ),
-            Command::Reset(target) => (target, Change::Reset),
+        let (options, app, change) = match self.command {
+            Command::Allow(target) => {
+                let (id, requirement) = target.app.verify()?;
+                (target.options, id, Change::Allow(requirement))
+            }
+            Command::Deny(target) => {
+                let (id, requirement) = target.app.verify()?;
+                (target.options, id, Change::Deny(requirement))
+            }
+            Command::Reset { options, app } => (options, app, Change::Reset),
             Command::List { app, user, system } => {
-                let scopes: &[Scope] = if *user {
+                let scopes: &[Scope] = if user {
                     &[Scope::User]
-                } else if *system {
+                } else if system {
                     &[Scope::System]
                 } else {
                     &[Scope::User, Scope::System]
@@ -97,15 +87,14 @@ impl Cli {
             }
         };
 
-        let (service, scope) = target.perm;
+        let (service, scope) = options.perm;
         let path = scope.path()?;
-        let app = &target.app;
         let action = match change {
             Change::Allow(_) => "allow",
             Change::Deny(_) => "deny",
             Change::Reset => "reset",
         };
-        if target.dry_run {
+        if options.dry_run {
             println!(
                 "Dry run: {action} {service} {app} ({scope}, {})",
                 path.display()
@@ -113,7 +102,7 @@ impl Cli {
             return Ok(());
         }
 
-        let changed = database::apply(&path, service, app, change).with_context(|| {
+        let changed = database::apply(&path, service, &app, change).with_context(|| {
             format!(
                 "could not {action} {service} for {app} in {}",
                 path.display()
@@ -155,7 +144,7 @@ mod tests {
     }
 
     #[test]
-    fn changes_take_only_a_permission_and_bundle_id() {
+    fn changes_take_a_permission_and_one_app() {
         for command in ["allow", "deny", "reset"] {
             let args = ["tccctl", command, "camera", "org.example.App"];
             assert!(Cli::try_parse_from(args).is_ok());
@@ -164,19 +153,33 @@ mod tests {
     }
 
     #[test]
-    fn app_path_is_optional_for_allow_and_deny() {
-        let path = "/nix/store/example/My App.app";
+    fn allow_and_deny_distinguish_paths_from_bundle_ids() {
         for command in ["allow", "deny"] {
-            let args = ["tccctl", command, "camera", "org.example.App"];
-            for expected in [None, Some(path)] {
-                let extra = expected.into_iter().flat_map(|p| ["--app-path", p]);
-                let cli = Cli::try_parse_from(args.into_iter().chain(extra)).unwrap();
-                let (Command::Allow(signed) | Command::Deny(signed)) = cli.command else {
+            for value in [
+                "com.example.app",
+                "Example.app",
+                "./Example.app",
+                "/nix/store/My App.app",
+            ] {
+                let cli = Cli::try_parse_from(["tccctl", command, "camera", value]).unwrap();
+                let (Command::Allow(target) | Command::Deny(target)) = cli.command else {
                     panic!("expected a signed target");
                 };
-                assert_eq!(signed.app_path, expected.map(PathBuf::from));
+                match value {
+                    "com.example.app" | "Example.app" => {
+                        assert!(matches!(target.app, App::BundleId(id) if id == value))
+                    }
+                    _ => assert!(
+                        matches!(target.app, App::Path(path) if path == std::path::Path::new(value))
+                    ),
+                }
             }
-            assert!(Cli::try_parse_from(args.into_iter().chain(["--app-path"])).is_err());
+            for extra in ["./Example.app", "--app-path"] {
+                assert!(
+                    Cli::try_parse_from(["tccctl", command, "camera", "org.example.App", extra])
+                        .is_err()
+                );
+            }
         }
     }
 
@@ -189,10 +192,8 @@ mod tests {
                 "tccctl",
                 command,
                 "camera",
-                "com.apple.TextEdit",
-                "--dry-run",
-                "--app-path",
                 missing.to_str().unwrap(),
+                "--dry-run",
             ])
             .unwrap();
             let error = cli.run().unwrap_err();
@@ -201,16 +202,10 @@ mod tests {
     }
 
     #[test]
-    fn reset_and_list_reject_app_path() {
-        for args in [vec!["tccctl", "reset", "camera"], vec!["tccctl", "list"]] {
-            assert!(
-                Cli::try_parse_from(args.into_iter().chain([
-                    "org.example.App",
-                    "--app-path",
-                    "App.app"
-                ]))
-                .is_err()
-            );
+    fn reset_and_list_reject_paths() {
+        for path in ["./Example.app", "/Applications/Example.app"] {
+            assert!(Cli::try_parse_from(["tccctl", "reset", "camera", path]).is_err());
+            assert!(Cli::try_parse_from(["tccctl", "list", path]).is_err());
         }
     }
 
