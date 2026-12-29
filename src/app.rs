@@ -108,10 +108,10 @@ fn identifier_at(path: &Path) -> Result<BundleId> {
     let metadata = path.metadata().context("cannot access the app bundle")?;
     ensure!(
         metadata.is_dir()
-            && path
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("app")),
-        "expected a .app bundle directory"
+            && path.extension().is_some_and(|ext| {
+                ext.eq_ignore_ascii_case("app") || ext.eq_ignore_ascii_case("xpc")
+            }),
+        "expected a .app or .xpc bundle directory"
     );
     let url = NSURL::from_directory_path(path).context("invalid app bundle path")?;
     read_identifier(&url)
@@ -160,8 +160,8 @@ mod tests {
         let path = dir.path().join("Missing.app");
         assert_path_error(&path, "cannot access the app bundle");
         std::fs::write(&path, "").unwrap();
-        assert_path_error(&path, "expected a .app bundle directory");
-        assert_path_error(dir.path(), "expected a .app bundle directory");
+        assert_path_error(&path, "expected a .app or .xpc bundle directory");
+        assert_path_error(dir.path(), "expected a .app or .xpc bundle directory");
         let empty = dir.path().join("Empty.app");
         std::fs::create_dir(&empty).unwrap();
         assert_path_error(&empty, "cannot read");
